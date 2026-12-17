@@ -8,6 +8,7 @@ use MarilenaRM\SecurityAuditBundle\Audit\AuditReport;
 use MarilenaRM\SecurityAuditBundle\Audit\Auditor;
 use MarilenaRM\SecurityAuditBundle\Audit\Baseline;
 use MarilenaRM\SecurityAuditBundle\Audit\Finding;
+use MarilenaRM\SecurityAuditBundle\Audit\HttpProber;
 use MarilenaRM\SecurityAuditBundle\Audit\RouteAccess;
 use MarilenaRM\SecurityAuditBundle\Audit\Severity;
 use Symfony\Component\Console\Attribute\AsCommand;
@@ -16,14 +17,19 @@ use Symfony\Component\Console\Input\InputInterface;
 use Symfony\Component\Console\Input\InputOption;
 use Symfony\Component\Console\Output\OutputInterface;
 use Symfony\Component\Console\Style\SymfonyStyle;
+use Symfony\Contracts\HttpClient\HttpClientInterface;
 
 #[AsCommand(name: 'security:audit', description: 'Audits which routes an anonymous client can reach, and which access_control rules protect nothing')]
 final class SecurityAuditCommand extends Command
 {
     private const FORMATS = ['txt', 'json'];
 
+    /**
+     * @param HttpClientInterface $httpClient the audit's own client, not the application's: that one may send credentials
+     */
     public function __construct(
         private readonly ?Auditor $auditor,
+        private readonly HttpClientInterface $httpClient,
     ) {
         parent::__construct();
     }
@@ -36,6 +42,8 @@ final class SecurityAuditCommand extends Command
             ->addOption('generate-baseline', null, InputOption::VALUE_REQUIRED, 'Write every current finding to this JSON file and exit')
             ->addOption('fail-on', null, InputOption::VALUE_REQUIRED, 'Lowest severity of a new finding that fails the audit: '.implode(', ', array_column(Severity::cases(), 'value')), Severity::Medium->value)
             ->addOption('show-routes', null, InputOption::VALUE_NONE, 'Also print how every route is protected')
+            ->addOption('probe', null, InputOption::VALUE_REQUIRED, 'Base URL of a running instance: anonymous GET requests confirm or correct the routes not seen as protected')
+            ->addOption('probe-login-pattern', null, InputOption::VALUE_REQUIRED, 'Regular expression matched against the path of a same-origin redirect to recognise the login page', HttpProber::DEFAULT_LOGIN_PATTERN)
             ->setHelp(<<<'HELP'
                 The <info>%command.name%</info> command sends a probe request for every route through the
                 application's compiled firewalls and access_control rules, and reads the controllers'
@@ -48,6 +56,11 @@ final class SecurityAuditCommand extends Command
                 Run it in the environment you deploy, as access_control may differ per environment:
 
                   <info>php %command.full_name% --env=prod</info>
+
+                To confirm the findings against a running instance, send it anonymous GET requests. Use a local
+                or staging instance, never production: a GET route that wrongly changes data would run.
+
+                  <info>php %command.full_name% --probe=http://localhost:8000</info>
 
                 Accept the findings you have reviewed, such as a public login page, with a baseline:
 
@@ -79,7 +92,23 @@ final class SecurityAuditCommand extends Command
             return self::INVALID;
         }
 
-        $report = $this->auditor->audit();
+        $httpProber = null;
+        if (null !== $baseUrl = $input->getOption('probe')) {
+            if (null !== $problem = HttpProber::validateBaseUrl($baseUrl)) {
+                $io->error(\sprintf('The --probe value "%s" is refused: %s.', $baseUrl, $problem));
+
+                return self::INVALID;
+            }
+            $loginPattern = (string) $input->getOption('probe-login-pattern');
+            if (false === @preg_match($loginPattern, '')) {
+                $io->error(\sprintf('The --probe-login-pattern value "%s" is not a valid regular expression.', $loginPattern));
+
+                return self::INVALID;
+            }
+            $httpProber = new HttpProber($this->httpClient, $baseUrl, $loginPattern);
+        }
+
+        $report = $this->auditor->audit($httpProber);
 
         if (null !== $file = $input->getOption('generate-baseline')) {
             Baseline::write($file, $report->findings);
@@ -117,7 +146,7 @@ final class SecurityAuditCommand extends Command
         if ($showRoutes) {
             $io->section('Routes');
             $io->table(
-                ['Route', 'Method', 'Path', 'Firewall', 'access_control', '#[IsGranted]', 'Verdict'],
+                ['Route', 'Method', 'Path', 'Firewall', 'access_control', '#[IsGranted]', 'Verdict', 'HTTP'],
                 array_map(static fn (RouteAccess $access): array => [
                     $access->route,
                     $access->anyMethod ? 'ANY ('.$access->method.')' : $access->method,
@@ -126,6 +155,7 @@ final class SecurityAuditCommand extends Command
                     null === $access->rule ? '-' : '#'.$access->rule->index,
                     implode(', ', $access->controllerAccess->isGranted) ?: '-',
                     $access->verdict->value,
+                    $access->http?->describe() ?? '-',
                 ], $report->routes),
             );
         }
@@ -195,6 +225,12 @@ final class SecurityAuditCommand extends Command
                 'is_granted' => $access->controllerAccess->isGranted,
                 'body_checks' => $access->controllerAccess->bodyChecks,
                 'verdict' => $access->verdict->value,
+                'http' => null === $access->http ? null : [
+                    'outcome' => $access->http->outcome->value,
+                    'status' => $access->http->status,
+                    'location' => $access->http->location,
+                    'error' => $access->http->error,
+                ],
             ], $report->routes),
         ];
     }

@@ -63,6 +63,30 @@ php bin/console security:audit --fail-on=high         # only high findings fail 
 The command exits with 1 when a finding of the `--fail-on` severity or higher is not in the baseline,
 which is what a CI job needs.
 
+### Confirming with a running instance
+
+The static audit cannot see protections that live outside the controller and the security configuration: a
+`kernel.request` listener, a base controller method that throws without a user. `--probe` sends each route the
+static audit does not show as protected an anonymous `GET` request, to a running instance of the application:
+
+```bash
+php bin/console security:audit --probe=http://localhost:8000
+```
+
+- `2xx`: the route is reachable. A public finding is confirmed; a route the audit could not judge becomes `public_route`.
+- `401`, `403` or a redirect to the login page: access was denied. The finding says so but keeps its severity:
+  a firewall in front of the application, an IP filter or a redirect sent after the action ran look the same.
+  If the route is protected by code the audit cannot read, declare the check with `#[IsGranted]` or
+  `access_control`, or accept the finding in the baseline. A redirect counts as a login page when it stays on
+  the same host and its path matches `--probe-login-pattern` (default `#/login/?$#`).
+- Anything else (another redirect, a `404` for a made-up parameter, a `5xx`) proves nothing, and the finding says so.
+
+Only `GET` requests are sent, with the bundle's own HTTP client: no cookies, no credentials (a base URL containing
+some is refused), no redirects followed. A route the static audit could not judge that answers `2xx` becomes a
+`public_route` finding, so a baseline used with `--probe` must be generated with `--probe` too.
+`POST`, `PUT`, `PATCH` and `DELETE` routes keep their static verdict. Point it at a local or staging instance,
+never production: a `GET` route that wrongly changes data would run.
+
 ### Baseline
 
 Some routes are public by design: the login page, a password reset form. Record the findings you have
@@ -97,7 +121,7 @@ marilena_rm_security_audit:
 - `requires_channel` is not checked, and route `condition`s are ignored: the probe is built from the route,
   not run through the router.
 - Checks made in `kernel.request` listeners, in services called by the controller, or by API Platform's
-  `security` option are not seen.
+  `security` option are not seen statically; `--probe` catches them for `GET` routes.
 - Controllers declared by service id (`app.controller::run`) are reported as `unresolved`.
 - CSRF protection is out of scope.
 

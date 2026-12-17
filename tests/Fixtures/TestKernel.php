@@ -11,7 +11,12 @@ use MarilenaRM\SecurityAuditBundle\Tests\Fixtures\Controller\InvokableController
 use Symfony\Bundle\FrameworkBundle\FrameworkBundle;
 use Symfony\Bundle\FrameworkBundle\Kernel\MicroKernelTrait;
 use Symfony\Bundle\SecurityBundle\SecurityBundle;
+use Symfony\Component\DependencyInjection\Compiler\CompilerPassInterface;
+use Symfony\Component\DependencyInjection\ContainerBuilder;
+use Symfony\Component\DependencyInjection\Definition;
 use Symfony\Component\DependencyInjection\Loader\Configurator\ContainerConfigurator;
+use Symfony\Component\DependencyInjection\Reference;
+use Symfony\Component\HttpClient\MockHttpClient;
 use Symfony\Component\HttpKernel\Kernel;
 use Symfony\Component\Routing\Loader\Configurator\RoutingConfigurator;
 use Symfony\Component\Security\Http\Attribute\IsGranted;
@@ -63,6 +68,20 @@ final class TestKernel extends Kernel
         return sys_get_temp_dir().'/security-audit-bundle-tests/log';
     }
 
+    protected function build(ContainerBuilder $container): void
+    {
+        // The bundle's own client would reach the network: answer as a running TestKernel application would.
+        $container->addCompilerPass(new class implements CompilerPassInterface {
+            public function process(ContainerBuilder $container): void
+            {
+                if ($container->hasDefinition('marilena_rm_security_audit.http_client')) {
+                    $container->register(RunningApplication::class, RunningApplication::class)->setPublic(true);
+                    $container->setDefinition('marilena_rm_security_audit.http_client', new Definition(MockHttpClient::class, [new Reference(RunningApplication::class)]));
+                }
+            }
+        });
+    }
+
     protected function configureContainer(ContainerConfigurator $container): void
     {
         $container->extension('framework', [
@@ -72,6 +91,8 @@ final class TestKernel extends Kernel
             'handle_all_throwables' => true,
             'php_errors' => ['log' => true],
             'router' => ['utf8' => true],
+            // Probes use the CLI host, localhost: the audit must not trip over trusted_hosts.
+            'trusted_hosts' => ['^app\.example\.com$'],
         ]);
 
         if (!$this->withSecurity) {
