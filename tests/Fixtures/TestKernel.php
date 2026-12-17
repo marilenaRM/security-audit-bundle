@@ -6,6 +6,7 @@ namespace MarilenaRM\SecurityAuditBundle\Tests\Fixtures;
 
 use MarilenaRM\SecurityAuditBundle\MarilenaRMSecurityAuditBundle;
 use MarilenaRM\SecurityAuditBundle\Tests\Fixtures\Controller\AppController;
+use MarilenaRM\SecurityAuditBundle\Tests\Fixtures\Controller\CommentController;
 use MarilenaRM\SecurityAuditBundle\Tests\Fixtures\Controller\InvokableController;
 use Symfony\Bundle\FrameworkBundle\FrameworkBundle;
 use Symfony\Bundle\FrameworkBundle\Kernel\MicroKernelTrait;
@@ -13,6 +14,7 @@ use Symfony\Bundle\SecurityBundle\SecurityBundle;
 use Symfony\Component\DependencyInjection\Loader\Configurator\ContainerConfigurator;
 use Symfony\Component\HttpKernel\Kernel;
 use Symfony\Component\Routing\Loader\Configurator\RoutingConfigurator;
+use Symfony\Component\Security\Http\Attribute\IsGranted;
 
 /**
  * An application with one route per audit outcome.
@@ -27,6 +29,14 @@ final class TestKernel extends Kernel
     public function __construct(private readonly bool $withSecurity = true)
     {
         parent::__construct('test', false);
+    }
+
+    /**
+     * #[IsGranted] accepts a `methods` argument since Symfony 7.4.
+     */
+    public static function supportsIsGrantedMethods(): bool
+    {
+        return property_exists(IsGranted::class, 'methods');
     }
 
     public function registerBundles(): iterable
@@ -100,7 +110,9 @@ final class TestKernel extends Kernel
         $routes->add('asset', '/assets/{file}')->controller([AppController::class, 'asset'])->methods(['GET']);
         $routes->add('item', '/item/{id}')->controller([AppController::class, 'item'])->methods(['GET'])->requirements(['id' => '\d+']);
         $routes->add('legacy_code', '/legacy/{code}')->controller([AppController::class, 'item'])->methods(['GET'])->requirements(['code' => '[A-Z]{5}']);
-        $routes->add('comment', '/comment')->controller([AppController::class, 'comment'])->methods(['GET', 'POST']);
+        if (self::supportsIsGrantedMethods()) {
+            $routes->add('comment', '/comment')->controller(CommentController::class)->methods(['GET', 'POST']);
+        }
         $routes->add('service_controller', '/service')->controller('app.some_controller::run')->methods(['GET']);
     }
 }

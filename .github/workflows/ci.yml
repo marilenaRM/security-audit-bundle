@@ -1,0 +1,52 @@
+name: CI
+
+on:
+    push:
+        branches: [main]
+    pull_request:
+
+permissions:
+    contents: read
+
+jobs:
+    tests:
+        name: PHP ${{ matrix.php }} / Symfony ${{ matrix.symfony }}${{ matrix.lowest && ' (lowest)' || '' }}
+        runs-on: ubuntu-latest
+        strategy:
+            fail-fast: false
+            # Each branch at the ends of its PHP range. Symfony 8 requires PHP 8.4.
+            matrix:
+                include:
+                    - { php: '8.3', symfony: '6.4', lowest: true }
+                    - { php: '8.3', symfony: '6.4', lowest: false }
+                    - { php: '8.3', symfony: '7.4', lowest: false }
+                    - { php: '8.4', symfony: '8.0', lowest: false }
+                    - { php: '8.5', symfony: '8.2', lowest: false }
+        env:
+            # Read by symfony/flex: pins every symfony/* package, transitive ones included.
+            SYMFONY_REQUIRE: ${{ matrix.symfony }}.*
+        steps:
+            - uses: actions/checkout@v4
+
+            - uses: shivammathur/setup-php@v2
+              with:
+                  php-version: ${{ matrix.php }}
+                  coverage: none
+                  tools: flex
+
+            - name: Validate composer.json
+              run: composer validate --strict
+
+            - name: Install dependencies
+              run: composer update --no-interaction --no-progress --prefer-dist ${{ matrix.lowest && '--prefer-lowest' || '' }}
+
+            - name: Check the Symfony pin
+              # symfony/routing is only a transitive dependency of most packages: if flex did not pin it,
+              # the cell would test another branch than its name says.
+              run: |
+                  resolved=$(composer show symfony/routing | awk '/^versions/ {print $NF}')
+                  echo "symfony/routing $resolved"
+                  case "$resolved" in v${{ matrix.symfony }}.*) ;; *) echo "::error::expected Symfony ${{ matrix.symfony }}, got $resolved"; exit 1 ;; esac
+
+            - name: Run tests
+              run: vendor/bin/phpunit --no-progress

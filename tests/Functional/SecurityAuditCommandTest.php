@@ -19,7 +19,6 @@ final class SecurityAuditCommandTest extends TestCase
         'public_route|contact|*' => 'medium',
         'inconsistent|asset|GET' => 'low',
         'public_route|account|GET' => 'low',
-        'public_route|comment|GET' => 'low',
         'public_route|item|GET' => 'low',
         'body_check_only|report|GET' => 'info',
         'dead_access_control|path=^/internal ips=["10.0.0.0/8"]|*' => 'info',
@@ -41,7 +40,7 @@ final class SecurityAuditCommandTest extends TestCase
         $report = json_decode($tester->getDisplay(), true, flags: \JSON_THROW_ON_ERROR);
 
         $findings = array_column($report['findings'], 'severity', 'fingerprint');
-        self::assertSame(self::EXPECTED_FINDINGS, $findings);
+        self::assertSame(self::expectedFindings(), $findings);
         self::assertSame(Command::FAILURE, $tester->getStatusCode());
     }
 
@@ -49,7 +48,8 @@ final class SecurityAuditCommandTest extends TestCase
     {
         $report = json_decode($this->runCommand(['--format' => 'json'])->getDisplay(), true, flags: \JSON_THROW_ON_ERROR);
 
-        self::assertSame([2, 0, 0, 1, 1, 12], array_column($report['access_control'], 'probes'));
+        $comment = TestKernel::supportsIsGrantedMethods();
+        self::assertSame([2, 0, 0, 1, 1, $comment ? 12 : 10], array_column($report['access_control'], 'probes'));
         self::assertSame([false, false, true, false, false, false], array_column($report['access_control'], 'conditional'));
 
         $verdicts = [];
@@ -60,8 +60,10 @@ final class SecurityAuditCommandTest extends TestCase
         self::assertSame('protected', $verdicts['profile_edit POST'], 'method-level #[IsGranted]');
         self::assertSame('public', $verdicts['contact POST'], 'a route without methods is probed with POST too');
         self::assertSame('protected', $verdicts['contact DELETE'], 'and with DELETE, which a method-specific rule protects');
-        self::assertSame('public', $verdicts['comment GET'], '#[IsGranted] restricted to POST does not protect GET');
-        self::assertSame('protected', $verdicts['comment POST']);
+        if ($comment) {
+            self::assertSame('public', $verdicts['comment GET'], '#[IsGranted] restricted to POST does not protect GET');
+            self::assertSame('protected', $verdicts['comment POST']);
+        }
     }
 
     public function testTheTextReportListsFindingsBySeverity(): void
@@ -69,7 +71,7 @@ final class SecurityAuditCommandTest extends TestCase
         $tester = $this->runCommand(['--show-routes' => true]);
         $display = $tester->getDisplay();
 
-        self::assertStringContainsString('12 routes, 18 probes, 6 access_control rules.', $display);
+        self::assertStringContainsString(TestKernel::supportsIsGrantedMethods() ? '12 routes, 18 probes, 6 access_control rules.' : '11 routes, 16 probes, 6 access_control rules.', $display);
         self::assertStringContainsString('[HIGH] public_mutation account_delete POST', $display);
         self::assertStringContainsString('matches no route', $display);
         self::assertLessThan(strpos($display, '[INFO]'), strpos($display, '[HIGH]'));
@@ -84,12 +86,12 @@ final class SecurityAuditCommandTest extends TestCase
     public function testABaselineAcceptsReviewedFindings(): void
     {
         self::assertSame(Command::SUCCESS, $this->runCommand(['--generate-baseline' => $this->baseline])->getStatusCode());
-        self::assertCount(\count(self::EXPECTED_FINDINGS), json_decode((string) file_get_contents($this->baseline), true, flags: \JSON_THROW_ON_ERROR));
+        self::assertCount(\count(self::expectedFindings()), json_decode((string) file_get_contents($this->baseline), true, flags: \JSON_THROW_ON_ERROR));
 
         $tester = $this->runCommand(['--baseline' => $this->baseline, '--fail-on' => 'info']);
 
         self::assertSame(Command::SUCCESS, $tester->getStatusCode());
-        self::assertStringContainsString(\sprintf('Findings (0 new, %d baselined)', \count(self::EXPECTED_FINDINGS)), $tester->getDisplay());
+        self::assertStringContainsString(\sprintf('Findings (0 new, %d baselined)', \count(self::expectedFindings())), $tester->getDisplay());
     }
 
     public function testInvalidOptionsAreRejected(): void
@@ -104,6 +106,21 @@ final class SecurityAuditCommandTest extends TestCase
 
         self::assertSame(Command::FAILURE, $tester->getStatusCode());
         self::assertStringContainsString('SecurityBundle is not enabled', $tester->getDisplay());
+    }
+
+    /**
+     * @return array<string, string> severity by fingerprint, in report order
+     */
+    private static function expectedFindings(): array
+    {
+        $expected = self::EXPECTED_FINDINGS;
+        if (TestKernel::supportsIsGrantedMethods()) {
+            // Sorted between public_route|account and public_route|item.
+            $at = array_search('public_route|account|GET', array_keys($expected), true) + 1;
+            $expected = \array_slice($expected, 0, $at, true) + ['public_route|comment|GET' => 'low'] + \array_slice($expected, $at, null, true);
+        }
+
+        return $expected;
     }
 
     /**

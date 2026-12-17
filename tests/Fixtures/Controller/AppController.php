@@ -50,12 +50,6 @@ final class AppController extends AbstractController
         return new Response();
     }
 
-    #[IsGranted('ROLE_USER', methods: ['POST'])]
-    public function comment(): Response
-    {
-        return new Response();
-    }
-
     public function item(): Response
     {
         return new Response();
