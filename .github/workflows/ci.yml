@@ -14,19 +14,21 @@ jobs:
         runs-on: ubuntu-latest
         strategy:
             fail-fast: false
-            # Each branch at the ends of its PHP range. Symfony 8 requires PHP 8.4.
+            # Each maintained branch at the ends of its PHP range. Symfony 8 requires PHP 8.4.
+            # Unmaintained branches (7.0-7.3, 8.0, 8.1 once EOL) cannot be tested: every release
+            # carries a security advisory, so Composer refuses to install them.
             matrix:
                 include:
                     - { php: '8.3', symfony: '6.4', lowest: true }
                     - { php: '8.3', symfony: '6.4', lowest: false }
                     - { php: '8.3', symfony: '7.4', lowest: false }
-                    - { php: '8.4', symfony: '8.0', lowest: false }
+                    - { php: '8.4', symfony: '8.2', lowest: false }
                     - { php: '8.5', symfony: '8.2', lowest: false }
         env:
             # Read by symfony/flex: pins every symfony/* package, transitive ones included.
             SYMFONY_REQUIRE: ${{ matrix.symfony }}.*
         steps:
-            - uses: actions/checkout@v4
+            - uses: actions/checkout@v5
 
             - uses: shivammathur/setup-php@v2
               with:
