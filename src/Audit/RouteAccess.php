@@ -22,6 +22,7 @@ final readonly class RouteAccess
         public ControllerAccess $controllerAccess,
         public Verdict $verdict,
         public ?string $unresolvedReason = null,
+        public ?HttpProbeResult $http = null,
     ) {
     }
 }

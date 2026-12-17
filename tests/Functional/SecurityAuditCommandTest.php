@@ -4,12 +4,14 @@ declare(strict_types=1);
 
 namespace MarilenaRM\SecurityAuditBundle\Tests\Functional;
 
+use MarilenaRM\SecurityAuditBundle\Tests\Fixtures\RunningApplication;
 use MarilenaRM\SecurityAuditBundle\Tests\Fixtures\TestKernel;
 use PHPUnit\Framework\TestCase;
 use Symfony\Bundle\FrameworkBundle\Console\Application;
 use Symfony\Component\Console\Command\Command;
 use Symfony\Component\Console\Tester\CommandTester;
 use Symfony\Component\Filesystem\Filesystem;
+use Symfony\Component\HttpFoundation\Request;
 
 final class SecurityAuditCommandTest extends TestCase
 {
@@ -34,6 +36,12 @@ final class SecurityAuditCommandTest extends TestCase
         $this->baseline = sys_get_temp_dir().'/security-audit-bundle-tests/baseline.json';
     }
 
+    protected function tearDown(): void
+    {
+        // Booting the kernel sets trusted hosts for the whole process.
+        Request::setTrustedHosts([]);
+    }
+
     public function testItReportsOneFindingPerAuditOutcome(): void
     {
         $tester = $this->runCommand(['--format' => 'json']);
@@ -42,6 +50,7 @@ final class SecurityAuditCommandTest extends TestCase
         $findings = array_column($report['findings'], 'severity', 'fingerprint');
         self::assertSame(self::expectedFindings(), $findings);
         self::assertSame(Command::FAILURE, $tester->getStatusCode());
+        self::assertSame(['{^app\.example\.com$}i'], Request::getTrustedHosts(), 'trusted hosts are restored after the audit');
     }
 
     public function testItAttributesEveryProbeToTheRuleItHits(): void
@@ -98,6 +107,41 @@ final class SecurityAuditCommandTest extends TestCase
     {
         self::assertSame(Command::INVALID, $this->runCommand(['--format' => 'xml'])->getStatusCode());
         self::assertSame(Command::INVALID, $this->runCommand(['--fail-on' => 'critical'])->getStatusCode());
+        self::assertSame(Command::INVALID, $this->runCommand(['--probe' => 'localhost:8000'])->getStatusCode());
+        self::assertSame(Command::INVALID, $this->runCommand(['--probe' => 'http://user:secret@app.test'])->getStatusCode());
+        self::assertSame(Command::INVALID, $this->runCommand(['--probe' => 'http://app.test/?debug=1'])->getStatusCode());
+        self::assertSame(Command::INVALID, $this->runCommand(['--probe' => 'http://localhost', '--probe-login-pattern' => '/login'])->getStatusCode());
+    }
+
+    public function testProbeConfirmsOrCorrectsFindingsWithTheRunningApplication(): void
+    {
+        $kernel = new TestKernel();
+        $tester = new CommandTester((new Application($kernel))->find('security:audit'));
+        $tester->execute(['--format' => 'json', '--probe' => 'http://app.test/']);
+        $report = json_decode($tester->getDisplay(), true, flags: \JSON_THROW_ON_ERROR);
+        $requests = $kernel->getContainer()->get(RunningApplication::class)->requests;
+        $kernel->shutdown();
+
+        $findings = array_column($report['findings'], null, 'fingerprint');
+        self::assertSame('low', $findings['public_route|account|GET']['severity'], 'a denial is reported, never trusted to lower the severity');
+        self::assertStringContainsString('denied anyway (HTTP 302 → /en/login)', $findings['public_route|account|GET']['message']);
+        self::assertSame('low', $findings['public_route|report|GET']['severity'], 'the body check let an anonymous client through');
+        self::assertArrayNotHasKey('body_check_only|report|GET', $findings);
+        self::assertStringContainsString('Confirmed by the HTTP probe (HTTP 200)', $findings['public_route|item|GET']['message']);
+        self::assertSame('info', $findings['unresolved|service_controller|GET']['severity']);
+        self::assertStringContainsString('denied (HTTP 403)', $findings['unresolved|service_controller|GET']['message']);
+        if (TestKernel::supportsIsGrantedMethods()) {
+            self::assertStringContainsString('proves nothing (HTTP 404)', $findings['public_route|comment|GET']['message']);
+        }
+
+        $item = array_values(array_filter($report['matrix'], static fn (array $row): bool => 'item' === $row['route']))[0];
+        self::assertSame(['outcome' => 'reachable', 'status' => 200, 'location' => null, 'error' => null], $item['http']);
+
+        self::assertSame(['GET'], array_values(array_unique(array_column($requests, 'method'))), 'only safe requests');
+        $urls = array_column($requests, 'url');
+        self::assertContains('http://app.test/en/account', $urls);
+        self::assertNotContains('http://app.test/admin', $urls, 'protected routes are not requested');
+        self::assertNotContains('http://app.test/en/account/delete', $urls, 'POST-only routes are not requested');
     }
 
     public function testItExplainsWhenSecurityBundleIsNotEnabled(): void

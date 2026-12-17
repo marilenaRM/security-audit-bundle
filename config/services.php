@@ -9,6 +9,8 @@ use MarilenaRM\SecurityAuditBundle\Audit\ProbeFactory;
 use MarilenaRM\SecurityAuditBundle\Command\SecurityAuditCommand;
 use MarilenaRM\SecurityAuditBundle\DependencyInjection\Compiler\AccessControlRulesPass;
 use Symfony\Component\DependencyInjection\Loader\Configurator\ContainerConfigurator;
+use Symfony\Component\HttpClient\HttpClient;
+use Symfony\Contracts\HttpClient\HttpClientInterface;
 
 use function Symfony\Component\DependencyInjection\Loader\Configurator\param;
 use function Symfony\Component\DependencyInjection\Loader\Configurator\service;
@@ -34,7 +36,14 @@ return static function (ContainerConfigurator $container): void {
             service('marilena_rm_security_audit.controller_inspector'),
         ]);
 
+    // Not the application's http_client: its default options may carry credentials, and probes must be anonymous.
+    $services->set('marilena_rm_security_audit.http_client', HttpClientInterface::class)
+        ->factory([HttpClient::class, 'create']);
+
     $services->set('marilena_rm_security_audit.command', SecurityAuditCommand::class)
-        ->args([service(AccessControlRulesPass::AUDITOR_ID)->nullOnInvalid()])
+        ->args([
+            service(AccessControlRulesPass::AUDITOR_ID)->nullOnInvalid(),
+            service('marilena_rm_security_audit.http_client'),
+        ])
         ->tag('console.command');
 };

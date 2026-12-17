@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace MarilenaRM\SecurityAuditBundle\Audit;
 
 use Symfony\Bundle\SecurityBundle\Security\FirewallMap;
+use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\Routing\RouterInterface;
 
 /**
@@ -26,7 +27,25 @@ final class Auditor
     ) {
     }
 
-    public function audit(): AuditReport
+    /**
+     * @param HttpProber|null $httpProber when given, routes the static analysis does not show as protected are
+     *                                    also requested anonymously from a running instance (GET only)
+     */
+    public function audit(?HttpProber $httpProber = null): AuditReport
+    {
+        // Probes carry the router's host, which `framework.trusted_hosts` may reject when matchers read it.
+        // That check guards real Host headers, not this audit: lift it for the run. Patterns are stored as "{pattern}i".
+        $trustedHosts = array_map(static fn (string $pattern): string => substr($pattern, 1, -2), Request::getTrustedHosts());
+        Request::setTrustedHosts([]);
+
+        try {
+            return $this->probeRoutes($httpProber);
+        } finally {
+            Request::setTrustedHosts($trustedHosts);
+        }
+    }
+
+    private function probeRoutes(?HttpProber $httpProber): AuditReport
     {
         $hits = [];
         foreach ($this->accessControl->rules as $rule) {
@@ -53,10 +72,14 @@ final class Auditor
                         ++$hits[$rule->index];
                     }
                     $verdict = self::verdict($securityEnabled, $rule, $controllerAccess->isGrantedFor($probe->method), $controllerAccess);
+                    $http = null !== $httpProber && 'GET' === $probe->method && \in_array($verdict, [Verdict::Public, Verdict::BodyCheckOnly, Verdict::Unresolved], true)
+                        ? $httpProber->probe($probe->request->getRequestUri())
+                        : null;
                     $access = new RouteAccess(
                         $name, $probe->method, $probe->anyMethod, $route->getPath(), $probe->request->getUri(), $controllerLabel,
                         $firewall?->getName(), $securityEnabled, $rule, $controllerAccess, $verdict,
                         Verdict::Unresolved === $verdict ? self::unresolvedReason($rule, $controllerLabel) : null,
+                        $http,
                     );
                 }
 
@@ -124,7 +147,7 @@ final class Auditor
         $target = \sprintf('%s %s (%s)', $access->anyMethod ? 'ANY' : $access->method, $access->path, $where);
         $method = $access->anyMethod ? null : $access->method;
 
-        return match ($access->verdict) {
+        $finding = match ($access->verdict) {
             Verdict::Protected => null,
             Verdict::Public => match (true) {
                 !$access->anyMethod && \in_array($access->method, self::MUTATING_METHODS, true) => new Finding(Finding::PUBLIC_MUTATION, Severity::High, $access->route, $method,
@@ -140,6 +163,33 @@ final class Auditor
                 \sprintf('%s has #[IsGranted(%s)] but no security token can exist there, so access is always denied.', $target, implode(', ', $access->controllerAccess->isGrantedFor($access->method)))),
             Verdict::Unresolved => new Finding(Finding::UNRESOLVED, Severity::Info, $access->route, $method,
                 \sprintf('%s could not be audited: %s. Check it by hand.', $target, $access->unresolvedReason)),
+        };
+
+        return null === $finding || null === $access->http ? $finding : self::withHttpResult($finding, $access, $access->http, $target);
+    }
+
+    /**
+     * Confirms or corrects a static finding with what the running application answered.
+     */
+    private static function withHttpResult(Finding $finding, RouteAccess $access, HttpProbeResult $http, string $target): Finding
+    {
+        $answer = $http->describe();
+
+        return match ($http->outcome) {
+            HttpOutcome::Inconclusive => new Finding($finding->check, $finding->severity, $finding->subject, $finding->method,
+                \sprintf('%s The HTTP probe proves nothing (%s).', $finding->message, $answer)),
+            HttpOutcome::Reachable => match ($access->verdict) {
+                Verdict::Public => new Finding($finding->check, $finding->severity, $finding->subject, $finding->method,
+                    \sprintf('%s Confirmed by the HTTP probe (%s).', $finding->message, $answer)),
+                default => new Finding(Finding::PUBLIC_ROUTE, Severity::Low, $finding->subject, $finding->method,
+                    \sprintf('%s is reachable anonymously: the HTTP probe got %s, although the audit could not see it as public. Check that this is intended.', $target, $answer)),
+            },
+            // A denial does not lower the severity: a WAF, an IP filter in front of the application or a redirect
+            // sent after the action ran look the same as a protection.
+            HttpOutcome::Denied => new Finding($finding->check, $finding->severity, $finding->subject, $finding->method, match ($access->verdict) {
+                Verdict::Public => \sprintf('%s The HTTP probe was denied anyway (%s): if a listener or a base controller method protects it, declare it with #[IsGranted] or access_control so that it can be verified.', $finding->message, $answer),
+                default => \sprintf('%s The HTTP probe was denied (%s).', $finding->message, $answer),
+            }),
         };
     }
 
