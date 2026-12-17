@@ -1,0 +1,122 @@
+<?php
+
+declare(strict_types=1);
+
+namespace MarilenaRM\SecurityAuditBundle\Tests\Functional;
+
+use MarilenaRM\SecurityAuditBundle\Tests\Fixtures\TestKernel;
+use PHPUnit\Framework\TestCase;
+use Symfony\Bundle\FrameworkBundle\Console\Application;
+use Symfony\Component\Console\Command\Command;
+use Symfony\Component\Console\Tester\CommandTester;
+use Symfony\Component\Filesystem\Filesystem;
+
+final class SecurityAuditCommandTest extends TestCase
+{
+    private const EXPECTED_FINDINGS = [
+        'public_mutation|account_delete|POST' => 'high',
+        'dead_access_control|path=^/{_locale}/account|*' => 'medium',
+        'public_route|contact|*' => 'medium',
+        'inconsistent|asset|GET' => 'low',
+        'public_route|account|GET' => 'low',
+        'public_route|comment|GET' => 'low',
+        'public_route|item|GET' => 'low',
+        'body_check_only|report|GET' => 'info',
+        'dead_access_control|path=^/internal ips=["10.0.0.0/8"]|*' => 'info',
+        'unresolved|legacy_code|GET' => 'info',
+        'unresolved|service_controller|GET' => 'info',
+    ];
+
+    private string $baseline;
+
+    protected function setUp(): void
+    {
+        (new Filesystem())->remove(sys_get_temp_dir().'/security-audit-bundle-tests');
+        $this->baseline = sys_get_temp_dir().'/security-audit-bundle-tests/baseline.json';
+    }
+
+    public function testItReportsOneFindingPerAuditOutcome(): void
+    {
+        $tester = $this->runCommand(['--format' => 'json']);
+        $report = json_decode($tester->getDisplay(), true, flags: \JSON_THROW_ON_ERROR);
+
+        $findings = array_column($report['findings'], 'severity', 'fingerprint');
+        self::assertSame(self::EXPECTED_FINDINGS, $findings);
+        self::assertSame(Command::FAILURE, $tester->getStatusCode());
+    }
+
+    public function testItAttributesEveryProbeToTheRuleItHits(): void
+    {
+        $report = json_decode($this->runCommand(['--format' => 'json'])->getDisplay(), true, flags: \JSON_THROW_ON_ERROR);
+
+        self::assertSame([2, 0, 0, 1, 1, 12], array_column($report['access_control'], 'probes'));
+        self::assertSame([false, false, true, false, false, false], array_column($report['access_control'], 'conditional'));
+
+        $verdicts = [];
+        foreach ($report['matrix'] as $row) {
+            $verdicts[$row['route'].' '.$row['method']] = $row['verdict'];
+        }
+        self::assertSame('protected', $verdicts['admin_users GET'], 'class-level #[IsGranted] on an invokable controller');
+        self::assertSame('protected', $verdicts['profile_edit POST'], 'method-level #[IsGranted]');
+        self::assertSame('public', $verdicts['contact POST'], 'a route without methods is probed with POST too');
+        self::assertSame('protected', $verdicts['contact DELETE'], 'and with DELETE, which a method-specific rule protects');
+        self::assertSame('public', $verdicts['comment GET'], '#[IsGranted] restricted to POST does not protect GET');
+        self::assertSame('protected', $verdicts['comment POST']);
+    }
+
+    public function testTheTextReportListsFindingsBySeverity(): void
+    {
+        $tester = $this->runCommand(['--show-routes' => true]);
+        $display = $tester->getDisplay();
+
+        self::assertStringContainsString('12 routes, 18 probes, 6 access_control rules.', $display);
+        self::assertStringContainsString('[HIGH] public_mutation account_delete POST', $display);
+        self::assertStringContainsString('matches no route', $display);
+        self::assertLessThan(strpos($display, '[INFO]'), strpos($display, '[HIGH]'));
+        self::assertSame(Command::FAILURE, $tester->getStatusCode());
+    }
+
+    public function testFailOnRaisesTheThreshold(): void
+    {
+        self::assertSame(Command::FAILURE, $this->runCommand(['--fail-on' => 'high'])->getStatusCode());
+    }
+
+    public function testABaselineAcceptsReviewedFindings(): void
+    {
+        self::assertSame(Command::SUCCESS, $this->runCommand(['--generate-baseline' => $this->baseline])->getStatusCode());
+        self::assertCount(\count(self::EXPECTED_FINDINGS), json_decode((string) file_get_contents($this->baseline), true, flags: \JSON_THROW_ON_ERROR));
+
+        $tester = $this->runCommand(['--baseline' => $this->baseline, '--fail-on' => 'info']);
+
+        self::assertSame(Command::SUCCESS, $tester->getStatusCode());
+        self::assertStringContainsString(\sprintf('Findings (0 new, %d baselined)', \count(self::EXPECTED_FINDINGS)), $tester->getDisplay());
+    }
+
+    public function testInvalidOptionsAreRejected(): void
+    {
+        self::assertSame(Command::INVALID, $this->runCommand(['--format' => 'xml'])->getStatusCode());
+        self::assertSame(Command::INVALID, $this->runCommand(['--fail-on' => 'critical'])->getStatusCode());
+    }
+
+    public function testItExplainsWhenSecurityBundleIsNotEnabled(): void
+    {
+        $tester = $this->runCommand([], withSecurity: false);
+
+        self::assertSame(Command::FAILURE, $tester->getStatusCode());
+        self::assertStringContainsString('SecurityBundle is not enabled', $tester->getDisplay());
+    }
+
+    /**
+     * @param array<string, mixed> $input
+     */
+    private function runCommand(array $input, bool $withSecurity = true): CommandTester
+    {
+        $kernel = new TestKernel($withSecurity);
+        $application = new Application($kernel);
+        $tester = new CommandTester($application->find('security:audit'));
+        $tester->execute($input);
+        $kernel->shutdown();
+
+        return $tester;
+    }
+}
