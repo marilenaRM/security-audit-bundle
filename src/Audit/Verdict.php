@@ -8,6 +8,8 @@ enum Verdict: string
 {
     /** An access_control rule or an #[IsGranted] attribute requires more than anonymous access. */
     case Protected = 'protected';
+    /** access_control protects some values of the route parameters, and leaves others public. */
+    case PartiallyProtected = 'partially_protected';
     /** Only a check called in the controller body stands between an anonymous client and the route. */
     case BodyCheckOnly = 'body_check_only';
     /** Nothing requires authentication. */

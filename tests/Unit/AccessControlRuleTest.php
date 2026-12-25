@@ -40,4 +40,12 @@ final class AccessControlRuleTest extends TestCase
     {
         return new AccessControlRule(0, null, 'any request', $attributes, null, false);
     }
+
+    public function testPathWordsAreTheLiteralsOfThePattern(): void
+    {
+        $words = static fn (?string $path): array => (new AccessControlRule(0, null, 'rule', [], null, false, $path))->pathWords();
+
+        self::assertSame(['en', 'fr', 'blog-posts'], $words('^/(en|fr)/blog\-posts/[a-z]+/\d+$'));
+        self::assertSame([], $words(null));
+    }
 }

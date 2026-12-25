@@ -19,6 +19,7 @@ final readonly class AccessControlRule
      * @param bool        $conditional  whether the rule depends on something a route probe cannot reproduce
      *                                  (client IP, port, a custom request matcher), so that matching no
      *                                  route does not prove it dead
+     * @param string|null $path         the path pattern, a regular expression
      */
     public function __construct(
         public int $index,
@@ -27,7 +28,22 @@ final readonly class AccessControlRule
         public array $attributes,
         public ?string $channel,
         public bool $conditional,
+        public ?string $path = null,
     ) {
+    }
+
+    /**
+     * The literal words of the path pattern: `^/(en|fr)/blog-posts/\d+$` gives `en`, `fr` and `blog-posts`.
+     *
+     * @return list<string>
+     */
+    public function pathWords(): array
+    {
+        // Character classes and escapes such as \d are not literals; an escaped dash is.
+        $literal = preg_replace(['/\\\\-/', '/\[[^]]*]|\\\\./'], ['-', ' '], $this->path ?? '');
+        preg_match_all('/\w+(?:-\w+)*/', (string) $literal, $matches);
+
+        return array_values(array_unique($matches[0]));
     }
 
     public function matches(Request $request): bool

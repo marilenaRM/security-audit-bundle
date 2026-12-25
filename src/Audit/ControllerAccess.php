@@ -24,7 +24,8 @@ final readonly class ControllerAccess
     }
 
     /**
-     * The `#[IsGranted]` attributes Symfony enforces for a request with this HTTP method.
+     * The `#[IsGranted]` attributes that keep anonymous clients out, for a request with this HTTP method.
+     * `PUBLIC_ACCESS` does not: Symfony grants it to everyone.
      *
      * @return list<string>
      */
@@ -33,7 +34,7 @@ final readonly class ControllerAccess
         $applying = [];
         foreach ($this->isGranted as $i => $attribute) {
             $methods = $this->isGrantedMethods[$i] ?? [];
-            if ([] === $methods || \in_array($httpMethod, $methods, true)) {
+            if ('PUBLIC_ACCESS' !== $attribute && ([] === $methods || \in_array($httpMethod, $methods, true))) {
                 $applying[] = $attribute;
             }
         }
