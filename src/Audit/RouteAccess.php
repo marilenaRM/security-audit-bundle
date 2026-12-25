@@ -9,6 +9,10 @@ namespace MarilenaRM\SecurityAuditBundle\Audit;
  */
 final readonly class RouteAccess
 {
+    /**
+     * @param string|null $probeUrl     the URL the verdict is about: the public one when the route is partially protected
+     * @param string|null $protectedUrl a URL $rule protects, when the route is partially protected
+     */
     public function __construct(
         public string $route,
         public string $method,
@@ -23,6 +27,7 @@ final readonly class RouteAccess
         public Verdict $verdict,
         public ?string $unresolvedReason = null,
         public ?HttpProbeResult $http = null,
+        public ?string $protectedUrl = null,
     ) {
     }
 }

@@ -8,6 +8,7 @@ final readonly class Finding
 {
     public const DEAD_ACCESS_CONTROL = 'dead_access_control';
     public const PUBLIC_MUTATION = 'public_mutation';
+    public const PARTIALLY_PROTECTED = 'partially_protected';
     public const PUBLIC_ROUTE = 'public_route';
     public const BODY_CHECK_ONLY = 'body_check_only';
     public const INCONSISTENT = 'inconsistent';

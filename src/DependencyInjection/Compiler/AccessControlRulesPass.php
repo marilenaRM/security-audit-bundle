@@ -53,40 +53,44 @@ final class AccessControlRulesPass implements CompilerPassInterface
                 continue;
             }
             [$matcher, $attributes, $channel] = $arguments + [null, [], null];
-            [$description, $conditional] = $this->describe($container, $matcher);
+            [$description, $conditional, $path] = $this->describe($container, $matcher);
 
-            $rules[] = new Definition(AccessControlRule::class, [\count($rules), $matcher, $description, $attributes, $channel, $conditional]);
+            $rules[] = new Definition(AccessControlRule::class, [\count($rules), $matcher, $description, $attributes, $channel, $conditional, $path]);
         }
 
         $container->getDefinition(self::SERVICE_ID)->setArgument(0, $rules);
     }
 
     /**
-     * @return array{0: string, 1: bool} the description, and whether a probe cannot reproduce the rule's conditions
+     * @return array{0: string, 1: bool, 2: ?string} the description, whether a probe cannot reproduce the rule's conditions, and the path pattern
      */
     private function describe(ContainerBuilder $container, mixed $matcher): array
     {
         if (!$matcher instanceof Reference) {
-            return ['any request', false];
+            return ['any request', false, null];
         }
 
         $definition = $container->findDefinition((string) $matcher);
         if (ChainRequestMatcher::class !== $definition->getClass()) {
-            return [\sprintf('request_matcher: %s', $matcher), true];
+            return [\sprintf('request_matcher: %s', $matcher), true, null];
         }
 
         $parts = [];
         $conditional = false;
+        $path = null;
         foreach ($definition->getArgument(0) as $child) {
             $childDefinition = $container->findDefinition((string) $child);
             $class = $childDefinition->getClass();
             $value = $childDefinition->getArgument(0);
+            if (PathRequestMatcher::class === $class) {
+                $path = $value;
+            }
             $parts[] = \sprintf('%s=%s', self::DESCRIBED[$class] ?? $class, \is_array($value) ? json_encode($value, \JSON_UNESCAPED_SLASHES) : $value);
 
             // Probes reproduce the path, host, method and the route attributes; not the client IP, the port or a custom matcher.
             $conditional = $conditional || !\in_array($class, [PathRequestMatcher::class, HostRequestMatcher::class, MethodRequestMatcher::class, AttributesRequestMatcher::class], true);
         }
 
-        return [[] === $parts ? 'any request' : implode(' ', $parts), $conditional];
+        return [[] === $parts ? 'any request' : implode(' ', $parts), $conditional, $path];
     }
 }

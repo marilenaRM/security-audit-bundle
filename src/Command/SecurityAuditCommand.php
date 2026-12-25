@@ -218,6 +218,7 @@ final class SecurityAuditCommand extends Command
                 'any_method' => $access->anyMethod,
                 'path' => $access->path,
                 'probe' => $access->probeUrl,
+                'protected_probe' => $access->protectedUrl,
                 'controller' => $access->controller,
                 'firewall' => $access->firewall,
                 'security_enabled' => $access->securityEnabled,
